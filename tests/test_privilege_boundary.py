@@ -107,6 +107,10 @@ def test_observe_only_drops_the_remediation_bridge(monkeypatch):
     assert instruction == observer_agent.SYSTEM_OBSERVE_ONLY
     assert "recommended remediation" in instruction
     assert "request_remediation" not in instruction
+    assert "visibility gap" in instruction
+    assert "re-check active alerts" in instruction
+    assert "verify which namespace" in instruction
+    assert "Omit\nintermediate reasoning" in instruction or "scratchpad" in instruction
 
 
 def test_observe_only_unset_or_false_keeps_the_remediation_bridge(monkeypatch):
@@ -114,6 +118,9 @@ def test_observe_only_unset_or_false_keeps_the_remediation_bridge(monkeypatch):
         names, instruction = _built_observer_tool_names(monkeypatch, value)
         assert "request_remediation" in names
         assert instruction == observer_agent.SYSTEM
+        assert "visibility gap" in instruction
+        assert "re-check active alerts" in instruction
+        assert "verify which namespace" in instruction
 
 
 def test_observe_only_malformed_value_refuses_to_build(monkeypatch):

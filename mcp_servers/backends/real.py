@@ -21,7 +21,7 @@ import httpx
 
 from common.telemetry import inject_trace_headers
 
-from .ports import SEVERITY_ORDER
+from .ports import SEVERITY_ORDER, K8sReadForbiddenError, K8sReadNotFoundError
 
 _HTTP_TIMEOUT = 10
 _MATCH_ALL = ("", "*")
@@ -189,10 +189,31 @@ def _attr_map(attributes: list[dict]) -> dict[str, str]:
     return out
 
 
+def _translate_k8s_read_error(
+    exc: Exception,
+    action: str,
+    namespace: str,
+    pod: str | None = None,
+) -> None:
+    """Translate Kubernetes 403/404 API errors into sanitized domain exceptions."""
+    status = getattr(exc, "status", None)
+    if status == 403:
+        raise K8sReadForbiddenError(
+            f"Forbidden: k8s-ro lacks RBAC permission to {action} in namespace '{namespace}'."
+        ) from None
+    if status == 404:
+        target = f"pod '{pod}' in namespace '{namespace}'" if pod else f"namespace '{namespace}'"
+        raise K8sReadNotFoundError(f"Not found: {target} does not exist.") from None
+    raise exc
+
+
 class RealK8sRead:  # pragma: no cover - needs a live cluster
     def list_pods(self, namespace: str) -> list[dict]:
-        with _kube_api() as (core, _):
-            items = core.list_namespaced_pod(namespace).items
+        try:
+            with _kube_api() as (core, _):
+                items = core.list_namespaced_pod(namespace).items
+        except Exception as exc:
+            _translate_k8s_read_error(exc, "list pods", namespace)
         pods = []
         for pod in items:
             statuses = pod.status.container_statuses or []
@@ -209,12 +230,20 @@ class RealK8sRead:  # pragma: no cover - needs a live cluster
         return pods
 
     def pod_logs(self, name: str, namespace: str, tail_lines: int) -> str:
-        with _kube_api() as (core, _):
-            return core.read_namespaced_pod_log(name, namespace, tail_lines=tail_lines)
+        try:
+            with _kube_api() as (core, _):
+                return core.read_namespaced_pod_log(name, namespace, tail_lines=tail_lines)
+        except Exception as exc:
+            _translate_k8s_read_error(exc, f"read logs for pod '{name}'", namespace, pod=name)
 
     def warning_events(self, namespace: str, limit: int) -> list[dict]:
-        with _kube_api() as (core, _):
-            events = [e for e in core.list_namespaced_event(namespace).items if e.type == "Warning"]
+        try:
+            with _kube_api() as (core, _):
+                events = [
+                    e for e in core.list_namespaced_event(namespace).items if e.type == "Warning"
+                ]
+        except Exception as exc:
+            _translate_k8s_read_error(exc, "list events", namespace)
         return [
             {"reason": e.reason, "object": e.involved_object.name, "message": e.message}
             for e in events[-limit:]

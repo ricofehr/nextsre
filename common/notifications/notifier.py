@@ -279,7 +279,16 @@ async def emit_incident_milestone(
         requires_approval=requires_approval,
         approval_token=approval_token,
     )
-    # Record span event on current active OpenTelemetry span
-    record_incident_milestone_event(phase, summary, details)
+    # Record span event with operational metadata only (never model completions
+    # or raw error bodies).
+    span_attrs: dict[str, Any] = {
+        "incident.id": incident_id,
+        "incident.requires_approval": requires_approval,
+    }
+    if service:
+        span_attrs["incident.service"] = service
+    if namespace:
+        span_attrs["incident.namespace"] = namespace
+    record_incident_milestone_event(phase, title, span_attrs)
     notifier = get_notifier()
     return await notifier.notify(card)

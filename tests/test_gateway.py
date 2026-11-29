@@ -311,3 +311,208 @@ def test_card_names_the_alert_that_owns_the_incident(monkeypatch):
         "checkout",
         "shop",
     )
+
+
+def test_ksm_deployment_alert_resolves_deployment_over_exporter_service():
+    from common.schemas import AlertmanagerPayload
+    from services.gateway import _format_investigation_prompt
+
+    deduplicator.reset()
+    payload = {
+        "status": "firing",
+        "alerts": [
+            {
+                "status": "firing",
+                "labels": {
+                    "alertname": "KubeDeploymentReplicasMismatch",
+                    "deployment": "runner-protected",
+                    "namespace": "workers",
+                    "service": "prometheus-kube-state-metrics",
+                    "severity": "warning",
+                },
+                "annotations": {
+                    "summary": "Deployment runner-protected replica mismatch in namespace workers"
+                },
+                "fingerprint": "fp-ksm-deploy",
+            }
+        ],
+    }
+
+    prompt = _format_investigation_prompt(AlertmanagerPayload.model_validate(payload))
+    assert "runner-protected" in prompt
+    assert "prometheus-kube-state-metrics" not in prompt
+
+    with patch("services.gateway._dispatch_to_observer", new_callable=AsyncMock) as dispatch:
+        assert _client().post("/api/v1/alerts", json=payload).status_code == 202
+    kwargs = dispatch.call_args.kwargs
+    assert (kwargs["service"], kwargs["namespace"]) == ("runner-protected", "workers")
+
+
+def test_pod_alert_resolves_pod_over_exporter_service():
+    from common.schemas import AlertmanagerPayload
+    from services.gateway import _format_investigation_prompt
+
+    deduplicator.reset()
+    payload = {
+        "status": "firing",
+        "alerts": [
+            {
+                "status": "firing",
+                "labels": {
+                    "alertname": "KubePodCrashLooping",
+                    "pod": "payments-api-0",
+                    "namespace": "payments",
+                    "service": "prometheus-kube-state-metrics",
+                },
+                "annotations": {"summary": "Pod crashing"},
+                "fingerprint": "fp-ksm-pod",
+            }
+        ],
+    }
+
+    prompt = _format_investigation_prompt(AlertmanagerPayload.model_validate(payload))
+    assert "payments-api-0" in prompt
+    assert "prometheus-kube-state-metrics" not in prompt
+
+    with patch("services.gateway._dispatch_to_observer", new_callable=AsyncMock) as dispatch:
+        assert _client().post("/api/v1/alerts", json=payload).status_code == 202
+    assert dispatch.call_args.kwargs["service"] == "payments-api-0"
+
+
+def test_service_and_job_only_alerts_preserve_fallback():
+    from common.schemas import AlertmanagerPayload
+    from services.gateway import _format_investigation_prompt
+
+    deduplicator.reset()
+    svc_prompt = _format_investigation_prompt(AlertmanagerPayload.model_validate(_firing_payload()))
+    assert "payments-api" in svc_prompt
+
+    job_payload = {
+        "status": "firing",
+        "alerts": [
+            {
+                "status": "firing",
+                "labels": {
+                    "alertname": "ScrapeDown",
+                    "job": "node-exporter",
+                    "namespace": "monitoring",
+                },
+                "annotations": {"summary": "Target down"},
+                "fingerprint": "fp-job-only",
+            }
+        ],
+    }
+    job_prompt = _format_investigation_prompt(AlertmanagerPayload.model_validate(job_payload))
+    assert "node-exporter" in job_prompt
+    with patch("services.gateway._dispatch_to_observer", new_callable=AsyncMock) as dispatch:
+        assert _client().post("/api/v1/alerts", json=job_payload).status_code == 202
+    assert dispatch.call_args.kwargs["service"] == "node-exporter"
+
+
+def test_gateway_dispatch_span_records_milestone_events(monkeypatch):
+    import asyncio
+
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from common import telemetry
+    from services import gateway
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    telemetry.set_tracer_provider_for_testing(provider)
+    monkeypatch.delenv("SLACK_WEBHOOK_URL", raising=False)
+    monkeypatch.delenv("NOTIFICATION_WEBHOOK_URL", raising=False)
+
+    try:
+        with telemetry.get_tracer("test").start_as_current_span("webhook.root") as root:
+            parent_headers = telemetry.inject_trace_headers()
+            root_trace_id = root.get_span_context().trace_id
+
+        seen_call_headers: list[dict[str, str]] = []
+
+        async def _fake_call_agent(*_args, **_kwargs):
+            seen_call_headers.append(telemetry.inject_trace_headers())
+            return "SENSITIVE_LLM_COMPLETION_TEXT"
+
+        monkeypatch.setattr(gateway, "call_agent", _fake_call_agent)
+        asyncio.run(
+            gateway._dispatch_to_observer(
+                "http://observer:9300",
+                "prompt",
+                incident_id="fp-trace-ok",
+                service="runner-protected",
+                namespace="workers",
+                trace_headers=parent_headers,
+            )
+        )
+
+        monkeypatch.setattr(
+            gateway, "call_agent", AsyncMock(side_effect=RuntimeError("RAW_INTERNAL_ERROR"))
+        )
+        asyncio.run(
+            gateway._dispatch_to_observer(
+                "http://observer:9300",
+                "prompt",
+                incident_id="fp-trace-fail",
+                service="runner-protected",
+                namespace="workers",
+                trace_headers=parent_headers,
+            )
+        )
+
+        # call_agent executed inside the gateway.investigate_incident span context
+        assert len(seen_call_headers) == 1
+        assert f"{root_trace_id:032x}" in seen_call_headers[0]["traceparent"]
+
+        spans = [
+            s for s in exporter.get_finished_spans() if s.name == "gateway.investigate_incident"
+        ]
+        assert len(spans) == 2
+        assert all(s.context.trace_id == root_trace_id for s in spans)
+        assert [e.name for e in spans[0].events] == ["incident.milestone.hypothesis"]
+        assert [e.name for e in spans[1].events] == ["incident.milestone.failed"]
+        # LLM completions and raw error bodies must not leak into exported OTel span events
+        assert "SENSITIVE_LLM_COMPLETION_TEXT" not in str(spans[0].events[0].attributes)
+        assert "RAW_INTERNAL_ERROR" not in str(spans[1].events[0].attributes)
+    finally:
+        provider.shutdown()
+        telemetry.set_tracer_provider_for_testing(None)
+
+
+def test_gateway_http_request_creates_server_span_and_propagates_trace():
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from common import telemetry
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    telemetry.set_tracer_provider_for_testing(provider)
+    deduplicator.reset()
+
+    try:
+        with telemetry.get_tracer("upstream").start_as_current_span("alertmanager.send") as up:
+            incoming_headers = telemetry.inject_trace_headers()
+            upstream_trace_id = up.get_span_context().trace_id
+
+        with patch("services.gateway._dispatch_to_observer", new_callable=AsyncMock) as dispatch:
+            res = _client().post(
+                "/api/v1/alerts",
+                json=_firing_payload("fp-http-span"),
+                headers=incoming_headers,
+            )
+            assert res.status_code == 202
+        trace_headers = dispatch.call_args.kwargs["trace_headers"]
+        assert "traceparent" in trace_headers
+        http_spans = [s for s in exporter.get_finished_spans() if s.name == "gateway.http.request"]
+        assert len(http_spans) == 1
+        assert http_spans[0].context.trace_id == upstream_trace_id
+        assert f"{upstream_trace_id:032x}" in trace_headers["traceparent"]
+    finally:
+        provider.shutdown()
+        telemetry.set_tracer_provider_for_testing(None)
