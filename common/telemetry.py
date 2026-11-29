@@ -22,11 +22,12 @@ from collections.abc import Callable, Mapping
 from typing import Any, TypeVar
 from urllib.parse import urlparse
 
+from opentelemetry import context as otel_context
 from opentelemetry import propagate, trace
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter
-from opentelemetry.trace import Status, StatusCode
+from opentelemetry.trace import SpanKind, Status, StatusCode
 
 from common.env import env_flag
 
@@ -150,6 +151,102 @@ def extract_trace_context(headers: Mapping[str, str]) -> Any:
     return propagate.extract(normalized)
 
 
+class TelemetryMiddleware:
+    """Extract incoming W3C traceparent headers and wrap HTTP handling in a server span."""
+
+    def __init__(
+        self,
+        app: Any,
+        *,
+        service: str | None = None,
+        span_name: str = "http.request",
+        extra_attributes: Mapping[str, Any] | Callable[[], Mapping[str, Any]] | None = None,
+    ) -> None:
+        self.app = app
+        self._service = service or "nextsre"
+        self._span_name = span_name
+        self._extra_attributes = extra_attributes
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        raw_headers = scope.get("headers") or []
+        headers = {
+            k.decode("latin-1"): v.decode("latin-1")
+            for k, v in raw_headers
+            if isinstance(k, bytes) and isinstance(v, bytes)
+        }
+        ctx = extract_trace_context(headers)
+        attrs: dict[str, Any] = {
+            "http.request.method": str(scope.get("method", "")),
+            "url.path": str(scope.get("path", "")),
+        }
+        if callable(self._extra_attributes):
+            attrs.update(self._extra_attributes())
+        elif self._extra_attributes:
+            attrs.update(self._extra_attributes)
+        with get_tracer(self._service).start_as_current_span(
+            self._span_name,
+            context=ctx,
+            kind=SpanKind.SERVER,
+            attributes=attrs,
+            record_exception=False,
+        ):
+            await self.app(scope, receive, send)
+
+
+_W3C_TRACE_KEYS = frozenset({"traceparent", "tracestate"})
+
+
+def _extract_meta_mapping(meta: Any) -> dict[str, str]:
+    if meta is None:
+        return {}
+    raw: Any
+    if isinstance(meta, Mapping):
+        raw = meta
+    elif hasattr(meta, "model_dump"):
+        raw = meta.model_dump()
+    elif hasattr(meta, "__dict__"):
+        raw = vars(meta)
+    else:
+        return {}
+    if not isinstance(raw, Mapping):
+        return {}
+    return {
+        k.lower(): v
+        for k, v in raw.items()
+        if isinstance(k, str) and isinstance(v, str) and k.lower() in _W3C_TRACE_KEYS
+    }
+
+
+def install_mcp_trace_middleware(server: Any) -> None:
+    """Extract W3C trace context from inbound MCP JSON-RPC ``_meta`` into OTel context.
+
+    Preserves an already-active span (such as MCP's built-in ``OpenTelemetryMiddleware``
+    ``tools/call`` server span) and ignores ``_meta`` payloads without a valid W3C
+    ``traceparent`` so tool spans are never orphaned or detached from their server span.
+    """
+
+    async def _trace_middleware(ctx: Any, call_next: Callable[[Any], Any]) -> Any:
+        if trace.get_current_span().get_span_context().is_valid:
+            return await call_next(ctx)
+        carrier = _extract_meta_mapping(getattr(ctx, "meta", None))
+        if not carrier:
+            return await call_next(ctx)
+        extracted = extract_trace_context(carrier)
+        if not trace.get_current_span(extracted).get_span_context().is_valid:
+            return await call_next(ctx)
+        token = otel_context.attach(extracted)
+        try:
+            return await call_next(ctx)
+        finally:
+            otel_context.detach(token)
+
+    _trace_middleware._nextsre_trace_middleware = True  # type: ignore[attr-defined]
+    server.middleware.append(_trace_middleware)
+
+
 def traced_tool(fn: F) -> F:
     """Wrap an MCP tool callable in an OpenTelemetry span without recording arguments."""
     span_name = f"mcp.tool.{fn.__name__}"
@@ -160,7 +257,7 @@ def traced_tool(fn: F) -> F:
         @functools.wraps(fn)
         async def _async_wrapper(*args: Any, **kwargs: Any) -> Any:
             with get_tracer(fn.__module__).start_as_current_span(
-                span_name, attributes=attrs
+                span_name, attributes=attrs, record_exception=False
             ) as span:
                 try:
                     result = await fn(*args, **kwargs)
@@ -176,7 +273,9 @@ def traced_tool(fn: F) -> F:
 
     @functools.wraps(fn)
     def _sync_wrapper(*args: Any, **kwargs: Any) -> Any:
-        with get_tracer(fn.__module__).start_as_current_span(span_name, attributes=attrs) as span:
+        with get_tracer(fn.__module__).start_as_current_span(
+            span_name, attributes=attrs, record_exception=False
+        ) as span:
             try:
                 result = fn(*args, **kwargs)
             except Exception:

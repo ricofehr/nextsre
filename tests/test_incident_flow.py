@@ -813,3 +813,88 @@ def test_observe_only_observer_completes_without_an_operator(monkeypatch):
     finally:
         server.should_exit = True
         listener.close()
+
+
+def test_k8s_ro_translates_403_and_404_to_sanitized_tool_errors(monkeypatch):
+    """RealK8sRead translates 403/404 API errors and k8s_readonly maps them to ToolError."""
+    from contextlib import contextmanager
+
+    import pytest
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from mcp_servers import backends, k8s_readonly
+    from mcp_servers.backends import real
+
+    class _FakeApiError(Exception):
+        def __init__(self, status: int, body: str = "raw secret header") -> None:
+            super().__init__(body)
+            self.status = status
+
+    class _FakeCore:
+        def __init__(self, exc: Exception) -> None:
+            self._exc = exc
+
+        def list_namespaced_pod(self, _namespace: str):
+            raise self._exc
+
+        def list_namespaced_event(self, _namespace: str):
+            raise self._exc
+
+        def read_namespaced_pod_log(self, _name: str, _namespace: str, tail_lines: int = 50):
+            raise self._exc
+
+    def _patch_kube(exc: Exception) -> None:
+        @contextmanager
+        def _fake_kube_api():
+            yield _FakeCore(exc), None
+
+        monkeypatch.setattr(real, "_kube_api", _fake_kube_api)
+        monkeypatch.setattr(backends, "k8s_read", lambda: real.RealK8sRead())
+
+    _patch_kube(_FakeApiError(403))
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from common import telemetry
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    telemetry.set_tracer_provider_for_testing(provider)
+    try:
+        with pytest.raises(ToolError, match="Forbidden.*list pods.*workers") as exc_pods:
+            k8s_readonly.list_pods("workers")
+        assert "raw secret header" not in str(exc_pods.value)
+        assert exc_pods.value.__cause__ is None
+
+        with pytest.raises(ToolError, match="Forbidden.*list events.*workers"):
+            k8s_readonly.recent_warning_events("workers")
+
+        with pytest.raises(ToolError, match="Forbidden.*read logs.*api-0.*workers"):
+            k8s_readonly.get_pod_logs("api-0", "workers")
+
+        _patch_kube(_FakeApiError(404))
+        with pytest.raises(ToolError, match="Not found.*pod 'missing-0'.*workers"):
+            k8s_readonly.get_pod_logs("missing-0", "workers")
+
+        # Raw exception details must not leak into exported OTel spans
+        for span in exporter.get_finished_spans():
+            assert span.events == ()
+            assert "raw secret header" not in str(span.attributes)
+    finally:
+        provider.shutdown()
+        telemetry.set_tracer_provider_for_testing(None)
+
+    _patch_kube(_FakeApiError(500, "internal server error"))
+    with pytest.raises(_FakeApiError):
+        k8s_readonly.list_pods("workers")
+
+    # Unrelated OS PermissionError / KeyError must NOT be converted to ToolError
+    _patch_kube(PermissionError("/var/run/secrets/token"))
+    with pytest.raises(PermissionError):
+        k8s_readonly.list_pods("workers")
+
+    _patch_kube(KeyError("internal_key"))
+    with pytest.raises(KeyError):
+        k8s_readonly.list_pods("workers")

@@ -25,11 +25,12 @@ from mcp.server.mcpserver import MCPServer
 from common.circuit_breaker import circuit_breaker
 from common.env import env_csv, env_flag, env_int
 from common.serving import bind_host, port, transport_security
-from common.telemetry import init_telemetry, traced_tool
+from common.telemetry import init_telemetry, install_mcp_trace_middleware, traced_tool
 
 from . import backends
 
 mcp = MCPServer("k8s-write")
+install_mcp_trace_middleware(mcp)
 
 # ---- harness configuration -------------------------------------------------
 PROTECTED_NAMESPACES = {"kube-system", "kube-public", "kube-node-lease", "default"}

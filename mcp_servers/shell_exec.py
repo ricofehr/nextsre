@@ -39,9 +39,10 @@ from mcp.server.mcpserver import MCPServer
 
 from common.env import env_csv, env_flag
 from common.serving import bind_host, port, transport_security
-from common.telemetry import init_telemetry, traced_tool
+from common.telemetry import init_telemetry, install_mcp_trace_middleware, traced_tool
 
 mcp = MCPServer("shell-exec")
+install_mcp_trace_middleware(mcp)
 
 ALLOWED_BINARIES = {"kubectl", "systemctl", "journalctl", "df", "free", "ss", "dig", "uptime"}
 

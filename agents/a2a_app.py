@@ -39,44 +39,9 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from common.a2a_helpers import render_event, user_text_request
 from common.serving import allowed_hosts
-from common.telemetry import extract_trace_context, get_tracer, inject_trace_headers
+from common.telemetry import TelemetryMiddleware, get_tracer, inject_trace_headers
 
 log = logging.getLogger(__name__)
-
-
-class _TelemetryMiddleware:
-    """Extract incoming W3C traceparent headers and wrap HTTP handling in a server span."""
-
-    def __init__(self, app: Any, *, service: str | None = None) -> None:
-        self.app = app
-        self._service = service or "a2a"
-
-    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
-        if scope.get("type") != "http":
-            await self.app(scope, receive, send)
-            return
-        raw_headers = scope.get("headers") or []
-        headers = {
-            k.decode("latin-1"): v.decode("latin-1")
-            for k, v in raw_headers
-            if isinstance(k, bytes) and isinstance(v, bytes)
-        }
-        ctx = extract_trace_context(headers)
-        attrs = {
-            "rpc.system": "a2a",
-            "http.request.method": str(scope.get("method", "")),
-            "url.path": str(scope.get("path", "")),
-            "gen_ai.system": "adk",
-            "gen_ai.agent.name": self._service,
-            "gen_ai.request.model": os.environ.get("LLM_MODEL", "local"),
-        }
-        with get_tracer(self._service).start_as_current_span(
-            "a2a.request",
-            context=ctx,
-            kind=SpanKind.SERVER,
-            attributes=attrs,
-        ):
-            await self.app(scope, receive, send)
 
 
 # --------------------------------------------------------------------------- #
@@ -103,9 +68,20 @@ def build_app(
         if iface.url and urlparse(iface.url).hostname
     }
     hosts = sorted(set(allowed_hosts(service)) | card_hosts)
+    service_name = service or card.name
     middleware = [
         Middleware(TrustedHostMiddleware, allowed_hosts=hosts),
-        Middleware(_TelemetryMiddleware, service=service or card.name),
+        Middleware(
+            TelemetryMiddleware,
+            service=service_name,
+            span_name="a2a.request",
+            extra_attributes=lambda: {
+                "rpc.system": "a2a",
+                "gen_ai.system": "adk",
+                "gen_ai.agent.name": service_name,
+                "gen_ai.request.model": os.environ.get("LLM_MODEL", "local"),
+            },
+        ),
     ]
     return Starlette(routes=routes, middleware=middleware)
 

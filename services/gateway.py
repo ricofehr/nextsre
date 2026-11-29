@@ -16,7 +16,9 @@ import logging
 import os
 import secrets
 import time
+from collections.abc import Mapping
 
+from opentelemetry.trace import Status, StatusCode
 from pydantic import ValidationError
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -32,7 +34,13 @@ from common.notifications import emit_incident_milestone
 from common.quarantine import sanitize_telemetry_text, wrap_untrusted_telemetry
 from common.schemas import AlertmanagerPayload
 from common.serving import allowed_hosts, bind_host, port
-from common.telemetry import init_telemetry
+from common.telemetry import (
+    TelemetryMiddleware,
+    extract_trace_context,
+    get_tracer,
+    init_telemetry,
+    inject_trace_headers,
+)
 
 log = logging.getLogger("gateway")
 
@@ -87,6 +95,26 @@ class AlertDeduplicator:
 
 deduplicator = AlertDeduplicator()
 
+_WORKLOAD_LABEL_KEYS = (
+    "deployment",
+    "statefulset",
+    "daemonset",
+    "pod",
+    "app",
+    "service",
+    "job",
+)
+
+
+def _resolve_alert_target(labels: Mapping[str, str]) -> str | None:
+    """Return the affected workload from alert labels, preferring K8s workload keys
+    over scrape-target ``service``/``job`` labels (such as kube-state-metrics)."""
+    for key in _WORKLOAD_LABEL_KEYS:
+        value = labels.get(key)
+        if value and value.strip():
+            return value.strip()
+    return None
+
 
 def _format_investigation_prompt(payload: AlertmanagerPayload) -> str:
     """Construct a sanitized, quarantined investigation prompt for the Observer."""
@@ -97,16 +125,14 @@ def _format_investigation_prompt(payload: AlertmanagerPayload) -> str:
     alert_descriptions = []
     for a in firing:
         alertname = sanitize_telemetry_text(a.labels.get("alertname", "UnknownAlert"))
-        service = sanitize_telemetry_text(
-            a.labels.get("service", a.labels.get("job", "unknown-service"))
-        )
+        target = sanitize_telemetry_text(_resolve_alert_target(a.labels) or "unknown-service")
         namespace = sanitize_telemetry_text(a.labels.get("namespace", "default"))
         severity = sanitize_telemetry_text(a.labels.get("severity", "warning"))
         summary = sanitize_telemetry_text(
             a.annotations.get("summary", a.annotations.get("description", ""))
         )
         desc = (
-            f"Alert: {alertname} (severity: {severity}) on service '{service}' in "
+            f"Alert: {alertname} (severity: {severity}) on workload '{target}' in "
             f"namespace '{namespace}'. Summary: {summary}"
         )
         alert_descriptions.append(desc)
@@ -215,10 +241,8 @@ async def handle_alerts(request: Request) -> JSONResponse:
     fingerprints = []
     labels_by_fingerprint: dict[str, dict[str, str]] = {}
     for a in firing_alerts:
-        fp = (
-            a.fingerprint
-            or f"{a.labels.get('alertname')}-{a.labels.get('service')}-{a.labels.get('namespace')}"
-        )
+        target = _resolve_alert_target(a.labels)
+        fp = a.fingerprint or f"{a.labels.get('alertname')}-{target}-{a.labels.get('namespace')}"
         fingerprints.append(fp)
         labels_by_fingerprint.setdefault(fp, a.labels)
 
@@ -238,13 +262,15 @@ async def handle_alerts(request: Request) -> JSONResponse:
     log.info("Dispatching incident to Observer (%s)", observer_url)
 
     # Launch task asynchronously with strong reference and concurrency control
+    trace_headers = inject_trace_headers()
     task = asyncio.create_task(
         _dispatch_to_observer(
             observer_url,
             prompt,
             incident_id=new_fingerprints[0],
-            service=labels.get("service", labels.get("job")),
+            service=_resolve_alert_target(labels),
             namespace=labels.get("namespace"),
+            trace_headers=trace_headers,
         )
     )
     _background_tasks.add(task)
@@ -267,36 +293,49 @@ async def _dispatch_to_observer(
     incident_id: str,
     service: str | None,
     namespace: str | None,
+    trace_headers: Mapping[str, str] | None = None,
 ) -> None:
     """Invoke the Observer over A2A and publish its report through the notifiers."""
+    parent_ctx = extract_trace_context(trace_headers) if trace_headers else None
     async with _dispatch_semaphore:
         timeout = _observer_timeout()
-        try:
-            # httpx's timeout is per read, and a streaming task resets it with every
-            # status event; wait_for bounds the whole investigation.
-            report = await asyncio.wait_for(
-                call_agent(observer_url, prompt, timeout=timeout), timeout=timeout
-            )
-        except Exception as exc:
-            log.error("Failed to execute Observer task: %s", exc)
+        with get_tracer("gateway").start_as_current_span(
+            "gateway.investigate_incident",
+            context=parent_ctx,
+            attributes={
+                "incident.id": incident_id,
+                "incident.service": service or "unknown",
+                "incident.namespace": namespace or "default",
+            },
+        ) as span:
+            try:
+                # httpx's timeout is per read, and a streaming task resets it with every
+                # status event; wait_for bounds the whole investigation.
+                report = await asyncio.wait_for(
+                    call_agent(observer_url, prompt, timeout=timeout), timeout=timeout
+                )
+            except Exception as exc:
+                span.set_status(Status(StatusCode.ERROR))
+                log.error("Failed to execute Observer task: %s", exc)
+                await emit_incident_milestone(
+                    incident_id=incident_id,
+                    phase="failed",
+                    title="Investigation failed",
+                    summary=f"{type(exc).__name__}: {exc}",
+                    service=service,
+                    namespace=namespace,
+                )
+                return
+            span.set_status(Status(StatusCode.OK))
+            log.info("Observer completed incident report:\n%s", report)
             await emit_incident_milestone(
                 incident_id=incident_id,
-                phase="failed",
-                title="Investigation failed",
-                summary=f"{type(exc).__name__}: {exc}",
+                phase="hypothesis",
+                title="Investigation report",
+                summary=report,
                 service=service,
                 namespace=namespace,
             )
-            return
-        log.info("Observer completed incident report:\n%s", report)
-        await emit_incident_milestone(
-            incident_id=incident_id,
-            phase="hypothesis",
-            title="Investigation report",
-            summary=report,
-            service=service,
-            namespace=namespace,
-        )
 
 
 def _verify_slack_signature(body_bytes: bytes, request: Request) -> bool:
@@ -389,6 +428,7 @@ def create_gateway_app() -> Starlette:
     ]
     middleware = [
         Middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts("gateway")),
+        Middleware(TelemetryMiddleware, service="gateway", span_name="gateway.http.request"),
     ]
     return Starlette(routes=routes, middleware=middleware)
 

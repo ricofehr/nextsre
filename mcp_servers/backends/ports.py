@@ -16,6 +16,14 @@ SEVERITY_ORDER = {"info": 0, "warning": 1, "critical": 2}
 DEFAULT_SEVERITY = "warning"
 
 
+class K8sReadForbiddenError(Exception):
+    """Raised when the Kubernetes API denies read access (HTTP 403)."""
+
+
+class K8sReadNotFoundError(Exception):
+    """Raised when a requested Kubernetes resource or namespace does not exist (HTTP 404)."""
+
+
 class K8sReadPort(Protocol):
     def list_pods(self, namespace: str) -> list[dict]: ...
 
