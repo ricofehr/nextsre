@@ -15,6 +15,7 @@ import asyncio
 import inspect
 import logging
 import os
+from contextvars import ContextVar
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse
 
@@ -42,6 +43,52 @@ from common.serving import allowed_hosts
 from common.telemetry import TelemetryMiddleware, get_tracer, inject_trace_headers
 
 log = logging.getLogger(__name__)
+
+INCIDENT_ID_HEADER = "X-Incident-Id"
+_INCIDENT_ID_MAX_LEN = 128
+_current_incident_id: ContextVar[str | None] = ContextVar("nextsre_incident_id", default=None)
+
+
+def sanitize_incident_id(value: str | None) -> str | None:
+    """Reduce an incident ID to single-line printable ASCII bounded to 128 chars."""
+    if not value:
+        return None
+    cleaned = "".join(
+        ch if 0x20 <= ord(ch) <= 0x7E else " " for ch in value.replace("\r", " ").replace("\n", " ")
+    )
+    collapsed = " ".join(cleaned.split())
+    if not collapsed:
+        return None
+    return collapsed[:_INCIDENT_ID_MAX_LEN]
+
+
+def current_incident_id() -> str | None:
+    """Return the active request's propagated incident ID, if any."""
+    return _current_incident_id.get()
+
+
+class IncidentContextMiddleware:
+    """Pure ASGI middleware that binds X-Incident-Id into a request-scoped ContextVar."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        raw_value: str | None = None
+        for key, val in scope.get("headers") or ():
+            if key.lower() == b"x-incident-id":
+                raw_value = val.decode("latin-1")
+                break
+
+        token = _current_incident_id.set(sanitize_incident_id(raw_value))
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _current_incident_id.reset(token)
 
 
 # --------------------------------------------------------------------------- #
@@ -71,6 +118,7 @@ def build_app(
     service_name = service or card.name
     middleware = [
         Middleware(TrustedHostMiddleware, allowed_hosts=hosts),
+        Middleware(IncidentContextMiddleware),
         Middleware(
             TelemetryMiddleware,
             service=service_name,
@@ -204,7 +252,14 @@ LangGraphExecutor = ADKExecutor
 # --------------------------------------------------------------------------- #
 #  Client: call another A2A agent and collect the streamed result
 # --------------------------------------------------------------------------- #
-async def call_agent(base_url: str, text: str, *, on_status=None, timeout: float = 180) -> str:
+async def call_agent(
+    base_url: str,
+    text: str,
+    *,
+    on_status=None,
+    timeout: float = 180,
+    incident_id: str | None = None,
+) -> str:
     """Send ``text`` to the agent at ``base_url`` and return its final report.
 
     ``on_status`` (optional) is called with each interim status string so the
@@ -216,6 +271,9 @@ async def call_agent(base_url: str, text: str, *, on_status=None, timeout: float
         attributes={"rpc.system": "a2a"},
     ):
         headers = inject_trace_headers()
+        clean_incident_id = sanitize_incident_id(incident_id)
+        if clean_incident_id:
+            headers[INCIDENT_ID_HEADER] = clean_incident_id
         async with httpx.AsyncClient(timeout=timeout, headers=headers) as http:
             card = await A2ACardResolver(http, base_url).get_agent_card()
             client = ClientFactory(ClientConfig(httpx_client=http, streaming=True)).create(card)

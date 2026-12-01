@@ -111,10 +111,13 @@ curl -X POST http://localhost:9302/api/v1/alerts \
 
 ### 4. Notifications & Safeguards Configuration
 
-Configure Slack notifications and mutation guardrails in `.env`:
+Configure Slack or ntfy notifications and mutation guardrails in `.env`:
 
 ```bash
 SLACK_WEBHOOK_URL="https://hooks.slack.com/services/..."   # Slack Block Kit status cards and investigation reports
+NTFY_URL="http://ntfy:80/nextsre"                          # Optional ntfy topic URL (set on gateway and observer)
+NTFY_TOKEN="..."                                           # Optional Bearer token for authenticated ntfy topics
+NTFY_PHASES=""                                             # Optional comma-separated phase filter (defaults to all)
 WEBHOOK_AUTH_TOKEN="..."                                   # Bearer token for /api/v1/alerts (mandatory when DEMO_MODE=0)
 OBSERVER_TIMEOUT_S="180"                                   # Upper bound on one Observer investigation
 REMEDIATION_COOLDOWN_SECONDS="300"                         # Anti-flapping cooldown per workload

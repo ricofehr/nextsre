@@ -239,12 +239,12 @@ async def handle_alerts(request: Request) -> JSONResponse:
 
     # Collect fingerprints (or generate synthetic ones from labels)
     fingerprints = []
-    labels_by_fingerprint: dict[str, dict[str, str]] = {}
+    alert_by_fingerprint = {}
     for a in firing_alerts:
         target = _resolve_alert_target(a.labels)
         fp = a.fingerprint or f"{a.labels.get('alertname')}-{target}-{a.labels.get('namespace')}"
         fingerprints.append(fp)
-        labels_by_fingerprint.setdefault(fp, a.labels)
+        alert_by_fingerprint.setdefault(fp, a)
 
     new_fingerprints = await deduplicator.filter_new_alerts(fingerprints)
     if not new_fingerprints:
@@ -257,7 +257,13 @@ async def handle_alerts(request: Request) -> JSONResponse:
     prompt = _format_investigation_prompt(payload)
     observer_url = os.environ.get("OBSERVER_URL", DEFAULT_OBSERVER_URL)
     # The card names the alert that owns the incident id, not a deduplicated one.
-    labels = labels_by_fingerprint[new_fingerprints[0]]
+    owner_alert = alert_by_fingerprint[new_fingerprints[0]]
+    labels = owner_alert.labels
+    alertname = sanitize_telemetry_text(labels.get("alertname", "UnknownAlert"))
+    severity = sanitize_telemetry_text(labels.get("severity", "warning"))
+    alert_summary = sanitize_telemetry_text(
+        owner_alert.annotations.get("summary", owner_alert.annotations.get("description", ""))
+    )
 
     log.info("Dispatching incident to Observer (%s)", observer_url)
 
@@ -270,6 +276,9 @@ async def handle_alerts(request: Request) -> JSONResponse:
             incident_id=new_fingerprints[0],
             service=_resolve_alert_target(labels),
             namespace=labels.get("namespace"),
+            alertname=alertname,
+            severity=severity,
+            alert_summary=alert_summary,
             trace_headers=trace_headers,
         )
     )
@@ -293,6 +302,9 @@ async def _dispatch_to_observer(
     incident_id: str,
     service: str | None,
     namespace: str | None,
+    alertname: str = "Alert",
+    severity: str = "warning",
+    alert_summary: str = "",
     trace_headers: Mapping[str, str] | None = None,
 ) -> None:
     """Invoke the Observer over A2A and publish its report through the notifiers."""
@@ -308,11 +320,24 @@ async def _dispatch_to_observer(
                 "incident.namespace": namespace or "default",
             },
         ) as span:
+            triage_summary = f"Alert {alertname} (severity: {severity}) dispatched to Observer" + (
+                f": {alert_summary}" if alert_summary else "."
+            )
+            await emit_incident_milestone(
+                incident_id=incident_id,
+                phase="triage",
+                title=f"Alert triggered: {alertname}",
+                summary=triage_summary,
+                service=service,
+                namespace=namespace,
+                details={"alertname": alertname, "severity": severity},
+            )
             try:
                 # httpx's timeout is per read, and a streaming task resets it with every
                 # status event; wait_for bounds the whole investigation.
                 report = await asyncio.wait_for(
-                    call_agent(observer_url, prompt, timeout=timeout), timeout=timeout
+                    call_agent(observer_url, prompt, timeout=timeout, incident_id=incident_id),
+                    timeout=timeout,
                 )
             except Exception as exc:
                 span.set_status(Status(StatusCode.ERROR))

@@ -16,7 +16,7 @@ from typing import Any
 from google.adk.tools import FunctionTool
 from pydantic import ValidationError
 
-from agents.a2a_app import call_agent
+from agents.a2a_app import call_agent, current_incident_id
 from common.env import env_int
 from common.notifications import emit_incident_milestone
 from common.schemas import RemediationProposal
@@ -68,8 +68,10 @@ async def _request_remediation(action: str) -> str:
             "action_type, target_resource, target_namespace, reason, and rollback_action."
         )
 
+    incident_id = current_incident_id() or "incident"
+
     await emit_incident_milestone(
-        incident_id="incident",
+        incident_id=incident_id,
         phase="remediation_proposed",
         title=f"Proposed {proposal.action_type} on {proposal.target_resource}",
         summary=proposal.reason,
@@ -83,13 +85,18 @@ async def _request_remediation(action: str) -> str:
     # outer one always fires first, surfacing a slow-but-successful remediation
     # as a client timeout.
     serialized = proposal.model_dump_json()
-    result = await call_agent(_operator_url(), serialized, timeout=operator_timeout())
+    result = await call_agent(
+        _operator_url(),
+        serialized,
+        timeout=operator_timeout(),
+        incident_id=incident_id,
+    )
 
     await emit_incident_milestone(
-        incident_id="incident",
+        incident_id=incident_id,
         phase="action_executing",
         title=f"Completed {proposal.action_type} on {proposal.target_resource}",
-        summary=result[:150] if len(result) > 150 else result,
+        summary=result,
         service=proposal.target_resource,
         namespace=proposal.target_namespace,
     )
