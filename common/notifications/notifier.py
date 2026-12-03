@@ -4,6 +4,7 @@ Supports:
 - Console / logger output with structured milestone indicators
 - Generic JSON webhook delivery
 - Slack Block Kit formatted cards with interactive approval buttons
+- ntfy push notification delivery with optional Bearer auth and phase filtering
 """
 
 from __future__ import annotations
@@ -223,6 +224,129 @@ class SlackBlockKitNotifier(BaseNotifier):
             return False
 
 
+_NTFY_BODY_MAX_BYTES = 3800
+_NTFY_TITLE_MAX_CHARS = 150
+_VALID_PHASES: frozenset[str] = frozenset(_PHASE_EMOJI)
+_NTFY_PRIORITY: dict[str, str] = {
+    "triage": "3",
+    "hypothesis": "3",
+    "remediation_proposed": "4",
+    "action_executing": "4",
+    "verification": "3",
+    "resolved": "3",
+    "failed": "4",
+}
+_NTFY_TAGS: dict[str, str] = {
+    "triage": "mag",
+    "hypothesis": "bulb",
+    "remediation_proposed": "clipboard",
+    "action_executing": "gear",
+    "verification": "test_tube",
+    "resolved": "white_check_mark",
+    "failed": "x",
+}
+
+
+def _sanitize_header_ascii(value: str, *, max_len: int = _NTFY_TITLE_MAX_CHARS) -> str:
+    """Reduce untrusted text to single-line printable ASCII safe for HTTP headers."""
+    cleaned = "".join(
+        ch if 0x20 <= ord(ch) <= 0x7E else " " for ch in value.replace("\r", " ").replace("\n", " ")
+    )
+    collapsed = " ".join(cleaned.split())
+    if not collapsed:
+        return "NextSRE Incident"
+    if len(collapsed) > max_len:
+        return collapsed[: max_len - 3].rstrip() + "..."
+    return collapsed
+
+
+def _truncate_utf8(text: str, *, max_bytes: int = _NTFY_BODY_MAX_BYTES) -> bytes:
+    """Encode text as UTF-8 and truncate on a valid character boundary to fit max_bytes."""
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return raw
+    ellipsis = "…".encode("utf-8")
+    budget = max(0, max_bytes - len(ellipsis))
+    trimmed = raw[:budget].decode("utf-8", errors="ignore").encode("utf-8")
+    return trimmed + ellipsis
+
+
+def _parse_ntfy_phases(raw: str | None) -> frozenset[str] | None:
+    """Parse optional comma-separated NTFY_PHASES allowlist; None means all phases."""
+    if not raw or not raw.strip():
+        return None
+    phases = frozenset(part.strip().lower() for part in raw.split(",") if part.strip())
+    unknown = sorted(phases - _VALID_PHASES)
+    if unknown:
+        log.warning("Unrecognized phase name(s) in NTFY_PHASES: %s", ", ".join(unknown))
+    return phases
+
+
+class NtfyNotifier(BaseNotifier):
+    """Dispatches incident milestone notifications to an ntfy topic URL."""
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        token: str | None = None,
+        allowed_phases: frozenset[str] | None = None,
+    ) -> None:
+        self.url = url.strip()
+        self.token = (token or "").strip() or None
+        self.allowed_phases = allowed_phases
+
+    async def notify(self, card: IncidentCard) -> bool:
+        if not self.url:
+            return False
+        if self.allowed_phases is not None and card.phase not in self.allowed_phases:
+            return False
+
+        title = _sanitize_header_ascii(f"NextSRE [{card.phase.upper()}]: {card.title}")
+        priority = "5" if card.requires_approval else _NTFY_PRIORITY.get(card.phase, "3")
+        tags = _NTFY_TAGS.get(card.phase, "information_source")
+        if card.requires_approval:
+            tags = f"{tags},warning"
+
+        lines = [f"Incident: {card.incident_id}"]
+        if card.service or card.namespace:
+            lines.append(f"Target: {card.namespace or 'N/A'}/{card.service or 'N/A'}")
+        lines.append(f"Phase: {card.phase}")
+        if card.requires_approval and card.approval_token:
+            lines.append(f"Approval required (token: {card.approval_token})")
+        if card.summary:
+            lines.extend(["", card.summary])
+
+        body_bytes = _truncate_utf8("\n".join(lines))
+        headers = {
+            "Title": title,
+            "Priority": priority,
+            "Tags": tags,
+            "Content-Type": "text/plain; charset=utf-8",
+        }
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                res = await client.post(self.url, content=body_bytes, headers=headers)
+                if res.status_code in (200, 201, 202, 204):
+                    return True
+                log.warning(
+                    "Failed to send ntfy notification to %s: HTTP %d",
+                    _endpoint_for_log(self.url),
+                    res.status_code,
+                )
+                return False
+        except Exception as exc:
+            log.warning(
+                "Failed to send ntfy notification to %s: %s",
+                _endpoint_for_log(self.url),
+                type(exc).__name__,
+            )
+            return False
+
+
 class CompositeNotifier(BaseNotifier):
     """Fanned-out dispatcher across multiple configured notifiers."""
 
@@ -251,6 +375,16 @@ def get_notifier() -> CompositeNotifier:
     webhook_url = os.environ.get("NOTIFICATION_WEBHOOK_URL")
     if webhook_url:
         notifiers.append(WebhookNotifier(webhook_url))
+
+    ntfy_url = (os.environ.get("NTFY_URL") or "").strip()
+    if ntfy_url:
+        notifiers.append(
+            NtfyNotifier(
+                ntfy_url,
+                token=os.environ.get("NTFY_TOKEN"),
+                allowed_phases=_parse_ntfy_phases(os.environ.get("NTFY_PHASES")),
+            )
+        )
 
     return CompositeNotifier(notifiers)
 

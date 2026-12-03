@@ -183,3 +183,178 @@ async def test_failed_webhook_logs_host_not_secret_path(monkeypatch, caplog):
         assert await WebhookNotifier(url).notify(card) is False
     assert "hooks.example.com" in caplog.text
     assert "s3cr3t-path" not in caplog.text
+
+
+def _mock_ntfy_transport(monkeypatch, handler):
+    orig_client = httpx.AsyncClient
+
+    def mock_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return orig_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", mock_client)
+
+
+@pytest.mark.anyio
+async def test_ntfy_notifier_publishes_headers_body_and_auth(monkeypatch):
+    from common.notifications.notifier import NtfyNotifier
+
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"id": "abc"})
+
+    _mock_ntfy_transport(monkeypatch, handler)
+    card = IncidentCard(
+        incident_id="fp-42",
+        phase="action_executing",
+        title="Completed restart on payments-api",
+        summary="Rolled out restart cleanly",
+        service="payments-api",
+        namespace="payments",
+    )
+    notifier = NtfyNotifier(
+        "http://ntfy.example.com/nextsre",
+        token="tk_secret_123\n",
+    )
+    assert await notifier.notify(card) is True
+    assert len(captured) == 1
+    req = captured[0]
+    assert req.method == "POST"
+    assert str(req.url) == "http://ntfy.example.com/nextsre"
+    assert req.headers["Authorization"] == "Bearer tk_secret_123"
+    assert req.headers["Priority"] == "4"
+    assert req.headers["Tags"] == "gear"
+    assert "Completed restart on payments-api" in req.headers["Title"]
+    body = req.read().decode("utf-8")
+    assert "Incident: fp-42" in body
+    assert "Target: payments/payments-api" in body
+    assert "Rolled out restart cleanly" in body
+
+
+@pytest.mark.anyio
+async def test_ntfy_notifier_elevates_approval_to_urgent_priority(monkeypatch):
+    from common.notifications.notifier import NtfyNotifier
+
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200)
+
+    _mock_ntfy_transport(monkeypatch, handler)
+    card = IncidentCard(
+        incident_id="fp-app",
+        phase="remediation_proposed",
+        title="Approve scale",
+        summary="Scale deployment to 3",
+        requires_approval=True,
+        approval_token="tok-99",
+    )
+    assert await NtfyNotifier("http://ntfy.example.com/nextsre").notify(card) is True
+    assert captured[0].headers["Priority"] == "5"
+    assert "warning" in captured[0].headers["Tags"].split(",")
+    assert "tok-99" in captured[0].read().decode("utf-8")
+
+
+@pytest.mark.anyio
+async def test_ntfy_notifier_sanitizes_title_header_and_truncates_utf8_body(monkeypatch):
+    from common.notifications.notifier import NtfyNotifier
+
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200)
+
+    _mock_ntfy_transport(monkeypatch, handler)
+    card = IncidentCard(
+        incident_id="fp-utf8",
+        phase="hypothesis",
+        title="Alert\r\nX-Injected: yes 🔥 résumé",
+        summary="é" * 3000,
+    )
+    assert await NtfyNotifier("http://ntfy.example.com/nextsre").notify(card) is True
+    title = captured[0].headers["Title"]
+    assert "\r" not in title and "\n" not in title
+    assert "X-Injected" not in captured[0].headers
+    assert title.isascii()
+
+    raw_body = captured[0].read()
+    assert len(raw_body) <= 3800
+    decoded = raw_body.decode("utf-8")
+    assert decoded.endswith("…")
+
+
+@pytest.mark.anyio
+async def test_ntfy_notifier_phase_filter_and_get_notifier_wiring(monkeypatch):
+    from common.notifications import NtfyNotifier, get_notifier
+
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200)
+
+    _mock_ntfy_transport(monkeypatch, handler)
+    monkeypatch.delenv("SLACK_WEBHOOK_URL", raising=False)
+    monkeypatch.delenv("NOTIFICATION_WEBHOOK_URL", raising=False)
+    monkeypatch.setenv("NTFY_URL", "http://ntfy.example.com/nextsre")
+    monkeypatch.setenv("NTFY_TOKEN", "tk_env\n")
+    monkeypatch.setenv("NTFY_PHASES", "hypothesis, failed")
+
+    composite = get_notifier()
+    ntfy_notifiers = [n for n in composite.notifiers if isinstance(n, NtfyNotifier)]
+    assert len(ntfy_notifiers) == 1
+    ntfy = ntfy_notifiers[0]
+
+    triage_card = IncidentCard(incident_id="i1", phase="triage", title="t", summary="s")
+    assert await ntfy.notify(triage_card) is False
+    assert captured == []
+
+    hyp_card = IncidentCard(incident_id="i1", phase="hypothesis", title="t", summary="s")
+    assert await ntfy.notify(hyp_card) is True
+    assert len(captured) == 1
+    assert captured[0].headers["Authorization"] == "Bearer tk_env"
+
+
+@pytest.mark.anyio
+async def test_ntfy_notifier_failure_logs_host_not_topic_or_token(monkeypatch, caplog):
+    from common.notifications.notifier import NtfyNotifier
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"cannot reach {request.url}")
+
+    _mock_ntfy_transport(monkeypatch, handler)
+    card = IncidentCard(incident_id="i", phase="failed", title="t", summary="s")
+    notifier = NtfyNotifier(
+        "https://ntfy.example.com/secret-topic-path",
+        token="tk_super_secret",
+    )
+    with caplog.at_level("WARNING"):
+        assert await notifier.notify(card) is False
+    assert "ntfy.example.com" in caplog.text
+    assert "secret-topic-path" not in caplog.text
+    assert "tk_super_secret" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_ntfy_notifier_http_error_logs_host_not_topic_or_token(monkeypatch, caplog):
+    from common.notifications.notifier import NtfyNotifier
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, text="forbidden")
+
+    _mock_ntfy_transport(monkeypatch, handler)
+    card = IncidentCard(incident_id="i", phase="failed", title="t", summary="s")
+    notifier = NtfyNotifier(
+        "https://ntfy.example.com/secret-topic-path",
+        token="tk_super_secret",
+    )
+    with caplog.at_level("WARNING"):
+        assert await notifier.notify(card) is False
+    assert "ntfy.example.com" in caplog.text
+    assert "403" in caplog.text
+    assert "secret-topic-path" not in caplog.text
+    assert "tk_super_secret" not in caplog.text

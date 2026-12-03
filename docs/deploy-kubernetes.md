@@ -93,6 +93,9 @@ Per component:
 | | `OBSERVER_TIMEOUT_S` | `900` for a local model at 15-20 tok/s (default 180) |
 | | `MCP_ALLOWED_HOSTS` | `127.0.0.1,localhost,gateway.<namespace>.svc,gateway.<namespace>.svc.cluster.local` — Alertmanager calls across namespaces. The value *replaces* the loopback default, so keep `127.0.0.1,localhost` (port-forwarded calls send them) |
 | | `SLACK_WEBHOOK_URL`, `NOTIFICATION_WEBHOOK_URL` | optional: where reports are published (they always go to the log) |
+| `gateway`, `observer` | `NTFY_URL` | optional: ntfy topic URL (e.g. `http://ntfy.<namespace>.svc.cluster.local/nextsre`); set on `observer` too when writes are enabled so remediation milestones publish |
+| | `NTFY_TOKEN` | optional: Bearer token for authenticated ntfy topics (whitespace-stripped, safe from a Secret) |
+| | `NTFY_PHASES` | optional: comma-separated milestone phases to publish (defaults to all); use separate topics (`alerts` for Alertmanager, `nextsre` for agents) or exclude `triage` on a shared topic to avoid duplicate pings |
 | `operator` | `OPERATOR_PUBLIC_URL` | `http://operator:9301` |
 | | `K8S_WRITE_URL`, `SHELL_URL` | `http://k8s-write:8201/mcp`, `http://shell-exec:8202/mcp` |
 | | `REQUIRE_APPROVAL` | `0` — the confirmation gate is not wired to a human yet; `1` would stall every remediation |
