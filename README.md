@@ -137,6 +137,13 @@ pip-audit
 You'll see the Observer's Task stream status updates (`calling tools: ...`)
 as it gathers evidence and delegates the fix, then a final incident report.
 
+### Developing with a coding agent
+
+The repository carries its own agent configuration — rules in `AGENTS.md`, skills and
+subagents for Claude Code, opencode and Antigravity — so the development chain runs from a
+clone alone. See **[docs/agentic-workflow.md](docs/agentic-workflow.md)** for the layout and
+the tools to install.
+
 ## Run without Docker
 
 In eight terminals (or use `&`), with the venv active and `.env` exported. Every
