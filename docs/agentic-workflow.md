@@ -13,9 +13,12 @@ the push — is described in [`AGENTS.md`](../AGENTS.md), "Development Workflow"
 |---|---|---|
 | Rules | `AGENTS.md` | opencode and Antigravity directly; Claude Code through `CLAUDE.md`, which only imports it |
 | Skills | `.agents/skills/<name>/SKILL.md` | Antigravity and opencode directly; Claude Code through the relative symlinks in `.claude/skills/` |
-| Subagents | `.claude/agents/`, `.opencode/agents/`, `.agents/agents/` | one folder per harness: the frontmatter formats differ, the bodies are identical |
+| Subagents | `.claude/agents/<name>.md`, `.opencode/agents/<name>.md`, `.agents/agents/<name>/agent.md` | one location per harness: the frontmatter formats differ, the bodies are identical |
 | Permissions and hook | `.claude/settings.json`, `.claude/hooks/` | Claude Code only |
+| Diff base | `.claude/scripts/base-ref` | every chain skill and both reviewers, in every harness |
 | Archive after merge | `.github/workflows/openspec-archive.yml` | GitHub Actions |
+| Lint check | `.github/workflows/lint.yml` (job `lint`) | GitHub Actions, on every pull request |
+| Dependency updates | `.github/dependabot.yml` (pip, Docker, GitHub Actions) | Dependabot, weekly |
 
 Skills:
 
@@ -40,13 +43,17 @@ The repository cannot carry these; install them on the machine:
 | `black`, `isort`, `flake8`, `pytest` | `pip install -e ".[dev]"` |
 | `shellcheck` | lint for shell scripts and hooks |
 
+The `openspec-archive` workflow also needs the `OPENSPEC_ARCHIVE_TOKEN` repository secret: a
+fine-grained token with *Contents* and *Pull requests* read/write on this repository, stored by
+the maintainer with `gh secret set OPENSPEC_ARCHIVE_TOKEN` (it prompts for the value).
+
 ## Changing the configuration
 
 - **A rule** — edit `AGENTS.md`. Leave `CLAUDE.md` as the single import line.
 - **A chain skill** — edit `.agents/skills/<name>/SKILL.md`. The Claude Code link follows.
 - **A new skill** — create `.agents/skills/<name>/`, then
   `ln -s ../../.agents/skills/<name> .claude/skills/<name>`.
-- **A subagent** — change the body in all three folders. The frontmatter is per harness:
+- **A subagent** — change the body in all three locations (Antigravity: `.agents/agents/<name>/agent.md`). The frontmatter is per harness:
   Claude Code (`tools`, `model`, `effort`, `maxTurns`), opencode (`mode`, `steps`,
   `permissions`), Antigravity (`tools` as a list of its native tool names, `subagent`,
   `mainAgent`, `model`).
@@ -59,13 +66,19 @@ The repository cannot carry these; install them on the machine:
 - `CLAUDE.md` holds anything but the import, or `AGENTS.md` stops naming a chain step;
 - a skill is not a single copy linked into `.claude/skills/`, or a link is absolute or
   leaves the repository;
-- a subagent's body differs between harnesses, or a reviewer is allowed to edit;
+- a subagent's body differs between harnesses, a reviewer is allowed to edit, or an
+  Antigravity agent sits outside its `<name>/agent.md` folder;
 - a hook declared in `.claude/settings.json` does not resolve to an executable file in the
   repository;
 - the shared allow list gains a rule that can write a file or run a program (`git diff`,
   `git log`, `git fetch`, `pytest`, the formatters…), or a Claude Code agent sets its own
   `permissionMode`;
-- a chain skill uses the default-branch variable in a command block that does not set it.
+- a chain skill or reviewer resolves its scope without `.claude/scripts/base-ref`, a command
+  block uses the base variable without setting it, or `base-ref` stops falling back to the
+  default branch or honouring a recorded base;
+- Dependabot stops covering a manifest ecosystem (pip, Docker, GitHub Actions) or grouping
+  its minor and patch updates, or the `lint` job stops running the linters, gains a path
+  filter, or uses an action not pinned to a commit.
 
 The scan covers the files git tracks or would track, so ignored local files
 (`.claude/settings.local.json`, `.claude/worktrees/`) are left out.
@@ -84,7 +97,9 @@ The scan covers the files git tracks or would track, so ignored local files
 - **User-level configuration takes precedence where it overlaps.** A skill of the same name
   in a user-level skills folder shadows the one here in Claude Code. In a Claude Code
   session, `/skills` shows which copy is active.
-- **One branch, one checkout.** The chain reviews the branch against the default branch.
-  Worktree-per-branch and stacked-branch tooling is left to user-level configuration.
+- **Stacked branches.** The chain reviews a branch against its base: the parent recorded in
+  `git config branch.<branch>.mrbase` (set by `/new-task`, or by hand for a stacked branch),
+  else the default branch. A worktree-per-branch helper (`mr`) is optional and lives outside
+  the repository; `base-ref` uses its `mr-base` command when it is on `PATH`.
 - **Layout probed against** opencode 2.4 and Antigravity CLI 1.5, with OpenSpec CLI 2.2. A
   later release may move a folder; the guard test covers this repository's side only.

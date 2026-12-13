@@ -1,9 +1,29 @@
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Local agent state (never committed)
+.claude/settings.local.json
+.claude/worktrees/
+.claude/agent-memory/
+
+# Local environment
+.env
+.env.*
+!.env.example
+
+# python
 .venv/
 __pycache__/
 *.pyc
+*.py[cod]
 *.egg-info/
-.env
 .pytest_cache/
+.coverage
+dist/
+build/
+
+# Local planning notes
 plans/
-.claude/settings.local.json
-.claude/worktrees/

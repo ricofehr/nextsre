@@ -1,6 +1,6 @@
 ---
 name: "project-lead"
-description: "Owns the project's backlog — takes tasks, delegates to the IC agents, enforces the post-impl-check gate, and reports status upward. Use as the main agent of a long-running session."
+description: "Owns the project's backlog \u2014 takes tasks, delegates to the IC agents, enforces the post-impl-check gate, and reports status upward. Use as the main agent of a long-running session."
 tools: ["read_file", "edit_file", "write_file", "run_command", "manage_task", "search_web", "invoke_subagent", "ask_question"]
 subagent: true
 mainAgent: false

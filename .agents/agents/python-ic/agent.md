@@ -1,6 +1,6 @@
 ---
 name: "python-ic"
-description: "Implements one scoped Python change end to end — code, tests, and a clean lint pass. Use for self-contained feature work, bugfixes, or refactors where the acceptance criteria are already decided."
+description: "Implements one scoped Python change end to end \u2014 code, tests, and a clean lint pass. Use for self-contained feature work, bugfixes, or refactors where the acceptance criteria are already decided."
 tools: ["read_file", "edit_file", "write_file", "run_command", "manage_task", "search_web", "invoke_subagent", "ask_question"]
 subagent: true
 mainAgent: false

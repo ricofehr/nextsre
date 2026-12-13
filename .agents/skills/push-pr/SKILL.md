@@ -7,13 +7,13 @@ description: Finalize the current branch and push it to GitHub as a PR. Updates 
 
 This is the **last link** of the auto-run chain (see `AGENTS.md`). It is reached either by direct invocation or automatically from a clean `/post-impl-check`. Nothing follows it automatically: OpenSpec changes are archived **after merge**, by the `openspec-archive` workflow.
 
-Shell state does not carry from one command block to the next: every block below that uses `BASE` sets it itself.
+`BASE` is the branch's base, printed by `.claude/scripts/base-ref`: the parent branch of a stacked branch, else the default branch (see "Diff base" in `AGENTS.md`). Shell state does not carry from one command block to the next: every block below that uses `BASE` sets it itself.
 
 ## Step 0 — Refuse the default branch
 
 ```
-BASE="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)"
-[ "$(git branch --show-current)" = "${BASE#origin/}" ] && echo "on the default branch"
+DEFAULT="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)"
+[ "$(git branch --show-current)" = "${DEFAULT#origin/}" ] && echo "on the default branch"
 ```
 
 On the default branch, or on a detached HEAD, **stop**: this skill never commits to, amends or pushes the default branch. Tell the user to start from `/new-task`.
@@ -35,7 +35,7 @@ If the user explicitly says "skip the check", honor it but warn once.
 ## Step 2 — Doc refresh
 
 ```
-BASE="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)"
+BASE="$(.claude/scripts/base-ref)"
 git diff "$BASE"...HEAD
 ```
 
@@ -47,6 +47,8 @@ Scan the branch diff for:
 - Deployment resource changes (`docker-compose.yml`, `Dockerfile`, manifests).
 
 If any of the above touch behavior documented in `README.md`, `docs/`, `AGENTS.md` or sibling Markdown, draft and apply the doc update **in the same commit**. Be conservative — don't invent docs for code that wasn't previously documented. This step edits prose only; if it has to touch anything else, go back through `/post-impl-check`.
+
+Before anything leaves the machine, grep that diff, the OpenSpec change folder (`openspec/changes/<change>/`) and the commit messages for private data as the "No private data in the repository" rule in `AGENTS.md` defines it: home-directory paths (`/Users/`, `/home/`), RFC 1918 addresses, machine names, key prefixes (`sk-`, `ghp_`, `github_pat_`, `glpat-`). Any hit → stop and report the file and line, never the value.
 
 ## Step 3 — Commit / amend
 
@@ -92,11 +94,10 @@ git push --force-with-lease --force-if-includes -u origin <current-branch>
 
 2. Find the PR: `gh pr view --json number --jq '.number'`.
    - **A PR exists** → `gh pr edit <number> --body-file <file>`.
-   - **No PR yet** → create it as a draft against the default branch, with the commit subject as title:
+   - **No PR yet** → create it as a draft against the branch's base, with the commit subject as title:
 
      ```
-     BASE="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)"
-     gh pr create --draft --base "${BASE#origin/}" --head <branch> --title "<commit subject>" --body-file <file>
+     gh pr create --draft --base "$(.claude/scripts/base-ref --name)" --head <branch> --title "<commit subject>" --body-file <file>
      ```
 
    Check the title and the description against the "No private data in the repository" rule in `AGENTS.md` first.
@@ -110,13 +111,15 @@ Print the PR URL and the final commit subject as the last line of the response.
 List the OpenSpec changes this branch adds or edits — not the merged-but-unarchived ones it inherited from the default branch:
 
 ```
-BASE="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)"
+BASE="$(.claude/scripts/base-ref)"
 { git diff --name-only "$(git merge-base HEAD "$BASE")" -- ':/openspec/changes/'
   git ls-files --others --exclude-standard --full-name -- ':/openspec/changes/'; } |
   sed -n 's|^openspec/changes/\([^/]*\)/.*|\1|p' | grep -vx archive | sort -u
 ```
 
 Skip this step when the list is empty. Otherwise **do not run `/openspec-archive-change`** — archiving rewrites `openspec/specs/`, the one place parallel branches collide. Say in one line that when this PR merges, `.github/workflows/openspec-archive.yml` archives `<change>` onto the rolling `chore/openspec-archive` PR and merges it, once every task of the change is checked.
+
+If that workflow reports a missing `OPENSPEC_ARCHIVE_TOKEN` secret, tell the user to create a fine-grained token with *Contents* and *Pull requests* read/write on this repository and to store it themselves, in their own terminal, with `gh secret set OPENSPEC_ARCHIVE_TOKEN` (it prompts without echoing). Never ask for the token or read it.
 
 ## Anti-patterns
 
