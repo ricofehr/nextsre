@@ -19,12 +19,15 @@
       "Bash(openspec status:*)",
       "Bash(openspec list:*)",
       "Bash(openspec show:*)",
-      "Bash(openspec instructions:*)"
+      "Bash(openspec instructions:*)",
+      "Bash(gh repo view --json visibility -q .visibility)"
     ],
     "deny": [
       "Bash(git push --force:*)",
       "Bash(git push -f:*)",
-      "Bash(git branch -D:*)"
+      "Bash(git branch -D:*)",
+      "Bash(git push --force *)",
+      "Bash(git push -f *)"
     ],
     "ask": [
       "Bash(git push:*)",

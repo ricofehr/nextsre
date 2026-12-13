@@ -15,10 +15,10 @@ The workflow and its halt conditions are described in `AGENTS.md` ("Development 
 
 ## Step 1 — Create the local branch
 
-Resolve the default branch, then look at where you are:
+Resolve the branch's base (`.claude/scripts/base-ref`: a recorded parent branch, else the default branch), then look at where you are:
 
 ```
-BASE="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)"
+BASE="$(.claude/scripts/base-ref)"
 git status --porcelain
 git branch --show-current
 git rev-list --count "$BASE..HEAD"
@@ -29,7 +29,15 @@ git rev-list --count "$BASE..HEAD"
 - **On a branch that already has commits** — another task lives here. Halt and ask the user whether to continue it or start from the default branch.
 - **On the default branch, clean** — create the branch:
   1. Name it `<type>/<kebab-summary>`, where `<type>` is `feat`, `fix` or `chore` and the summary is at most 5 words (e.g. `feat/add-redis-cache`). If the user names a ticket, prefix with it.
-  2. `git fetch origin && git checkout --no-track -b <branch> "$BASE"`. `--no-track` keeps `@{u}` for the pushed branch.
+  2. Create it and record its base, so later diffs and the PR target follow it (a stacked branch records its parent instead):
+
+     ```
+     BASE="$(.claude/scripts/base-ref --name)"
+     git fetch origin && git checkout --no-track -b <branch> "origin/$BASE"
+     git config "branch.<branch>.mrbase" "$BASE"
+     ```
+
+     `--no-track` keeps `@{u}` for the pushed branch. If the `mr` helper is installed, `mr new <branch>` does the same in a separate worktree so several tasks can run in parallel; it is optional.
   3. Confirm in one line: "Branch `<branch>` created from `$BASE`."
 
 ## Step 2 — Check the OpenSpec setup
@@ -51,7 +59,7 @@ Gate 1 is passed when the user agrees on the requirements. If they abandon the t
 1. **Collision check, before proposing.** Other local branches may carry OpenSpec changes that are not merged yet. List the changes each branch adds on top of the default branch, read-only (no checkout, no fetch):
 
    ```
-   BASE="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)"
+   BASE="$(.claude/scripts/base-ref)"
    git for-each-ref --format='%(refname:short)' refs/heads | while IFS= read -r b; do
      [ "$b" = "$(git branch --show-current)" ] && continue
      git diff --name-only "$(git merge-base "$b" "$BASE")" "$b" -- ':/openspec/changes/' |

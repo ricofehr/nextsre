@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -20,6 +21,9 @@ ROOT = Path(__file__).resolve().parent.parent
 HARNESS_DIRS = (".claude", ".opencode", ".agents")
 RULE_FILES = ("AGENTS.md", "CLAUDE.md")
 WORKFLOW_DOC = "docs/agentic-workflow.md"
+BASE_REF = ".claude/scripts/base-ref"
+DEPENDABOT = ".github/dependabot.yml"
+LINT_WORKFLOW = ".github/workflows/lint.yml"
 
 CHAIN_SKILLS = ("new-task", "post-impl-check", "push-pr")
 OPENSPEC_STEPS = (
@@ -30,7 +34,7 @@ OPENSPEC_STEPS = (
 )
 SKILLS_HOME = ".agents/skills"
 CLAUDE_SKILLS = ".claude/skills"
-AGENT_DIRS = (".claude/agents", ".opencode/agents", ".agents/agents")
+AGENT_FILES = (".claude/agents/{}.md", ".opencode/agents/{}.md", ".agents/agents/{}/agent.md")
 AGENTS = ("quality-reviewer", "security-reviewer", "python-ic", "shell-ic", "project-lead")
 REVIEWERS = ("quality-reviewer", "security-reviewer")
 EDIT_DENIED = 'permissions:\n  - action: edit\n    resource: "*"\n    effect: deny'
@@ -155,9 +159,14 @@ def test_claude_code_skill_is_a_link_to_the_single_copy(skill):
 
 @pytest.mark.parametrize("agent", AGENTS)
 def test_agent_body_is_identical_across_harnesses(agent):
-    bodies = {directory: _split_agent(f"{directory}/{agent}.md")[1] for directory in AGENT_DIRS}
-    assert bodies[".opencode/agents"] == bodies[".claude/agents"]
-    assert bodies[".agents/agents"] == bodies[".claude/agents"]
+    claude, opencode, antigravity = (_split_agent(path.format(agent))[1] for path in AGENT_FILES)
+    assert opencode == claude
+    assert antigravity == claude
+
+
+def test_antigravity_agents_have_one_folder_each():
+    entries = sorted(path.name for path in (ROOT / ".agents" / "agents").iterdir())
+    assert entries == sorted(AGENTS)
 
 
 def _frontmatter_value(frontmatter: str, key: str) -> str:
@@ -182,7 +191,7 @@ def test_reviewer_cannot_edit_in_opencode(agent):
 
 @pytest.mark.parametrize("agent", REVIEWERS)
 def test_reviewer_cannot_edit_in_antigravity(agent):
-    frontmatter, _ = _split_agent(f".agents/agents/{agent}.md")
+    frontmatter, _ = _split_agent(f".agents/agents/{agent}/agent.md")
     tools = set(json.loads(_frontmatter_value(frontmatter, "tools")))
     assert not tools & {"edit_file", "write_file"}
 
@@ -216,7 +225,8 @@ def test_hook_commands_are_executables_of_the_repository():
 @pytest.mark.parametrize(
     "rule",
     ["git fetch", "git diff", "git log", "git show", "git add", "git commit", "git branch:"]
-    + ["pytest", "black", "isort", "flake8"],
+    + ["pytest", "black", "isort", "flake8"]
+    + [".claude/", "./", "gh repo view:", "gh repo view *"],
 )
 def test_allow_list_has_no_rule_that_can_write_or_execute(rule):
     allowed = json.loads(_read(".claude/settings.json"))["permissions"]["allow"]
@@ -233,9 +243,9 @@ def test_allow_list_has_no_rule_that_can_write_or_execute(rule):
         ".claude/agents/security-reviewer.md",
     ],
 )
-def test_review_scope_is_resolved_with_git_alone(relative):
+def test_review_scope_follows_the_branch_base(relative):
     text = _read(relative)
-    assert "git symbolic-ref --quiet --short refs/remotes/origin/HEAD" in text
+    assert 'BASE="$(.claude/scripts/base-ref)"' in text
     assert "mr-base" not in text
 
 
@@ -244,12 +254,15 @@ def test_every_command_block_using_the_base_defines_it(skill):
     blocks = _read(f"{SKILLS_HOME}/{skill}/SKILL.md").split("```")[1::2]
     for block in blocks:
         if "$BASE" in block or "${BASE" in block:
-            assert 'BASE="$(git symbolic-ref' in block, f"{skill}: block uses BASE unset:\n{block}"
+            assert (
+                'BASE="$(.claude/scripts/base-ref' in block
+            ), f"{skill}: block uses BASE unset:\n{block}"
 
 
 def test_push_skill_refuses_the_default_branch():
     text = _read(f"{SKILLS_HOME}/push-pr/SKILL.md")
     assert "Refuse the default branch" in text
+    assert 'DEFAULT="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD' in text
     assert "--force-with-lease --force-if-includes" in text
 
 
@@ -271,3 +284,104 @@ def test_prerequisites_are_documented_and_linked():
     for prerequisite in ("OpenSpec CLI", "`verify`", "`gh`", "`flake8`", "`shellcheck`"):
         assert prerequisite in doc, f"{WORKFLOW_DOC} does not mention {prerequisite}"
     assert "Claude Code only" in doc
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.fixture
+def scratch_clone(tmp_path):
+    """A clone whose remote default branch is `trunk`, with no `mr-base` on PATH."""
+    remote, clone = tmp_path / "remote.git", tmp_path / "clone"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "trunk", str(remote))
+    _git(tmp_path, "init", "-q", "-b", "trunk", str(clone))
+    for key, value in (("user.name", "t"), ("user.email", "t@example.com")):
+        _git(clone, "config", key, value)
+    _git(clone, "commit", "-q", "--allow-empty", "-m", "init")
+    _git(clone, "remote", "add", "origin", str(remote))
+    _git(clone, "push", "-q", "origin", "trunk")
+    _git(clone, "remote", "set-head", "origin", "trunk")
+    _git(clone, "checkout", "-q", "-b", "feat/x")
+    return clone
+
+
+def _base_ref(clone: Path, *args: str) -> str:
+    env = {**os.environ, "PATH": os.pathsep.join(("/usr/bin", "/bin"))}
+    return subprocess.run(
+        ["sh", str(ROOT / BASE_REF), *args],
+        cwd=clone,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def test_base_ref_is_a_tracked_executable():
+    assert BASE_REF in HARNESS_FILES
+    assert os.access(ROOT / BASE_REF, os.X_OK)
+
+
+@pytest.mark.skipif(shutil.which("git", path="/usr/bin:/bin") is None, reason="needs git")
+def test_base_ref_falls_back_to_the_default_branch(scratch_clone):
+    assert _base_ref(scratch_clone) == "origin/trunk"
+    assert _base_ref(scratch_clone, "--name") == "trunk"
+
+
+@pytest.mark.skipif(shutil.which("git", path="/usr/bin:/bin") is None, reason="needs git")
+def test_base_ref_honours_a_recorded_base(scratch_clone):
+    _git(scratch_clone, "config", "branch.feat/x.mrbase", "feat/parent")
+    assert _base_ref(scratch_clone, "--name") == "feat/parent"
+    assert _base_ref(scratch_clone) == "feat/parent"
+
+
+def _dependabot_updates() -> dict[str, dict]:
+    yaml = pytest.importorskip("yaml")
+    config = yaml.safe_load(_read(DEPENDABOT))
+    return {entry["package-ecosystem"]: entry for entry in config["updates"]}
+
+
+def _tracked(*patterns: str) -> list[str]:
+    return _git(ROOT, "ls-files", "--", *patterns).splitlines()
+
+
+def test_dependabot_covers_every_manifest_ecosystem():
+    updates = _dependabot_updates()
+    expected = {"github-actions"}
+    if _tracked("pyproject.toml", "**/pyproject.toml", "requirements*.txt", "**/requirements*.txt"):
+        expected.add("pip")
+    if _tracked("Dockerfile", "**/Dockerfile", "*.Dockerfile", "**/*.Dockerfile"):
+        expected.add("docker")
+    assert expected <= set(updates)
+    for ecosystem in expected:
+        assert updates[ecosystem]["directory"] == "/"
+        assert updates[ecosystem]["schedule"]["interval"] == "weekly"
+
+
+def test_dependabot_groups_minor_and_patch_per_ecosystem():
+    for ecosystem, entry in _dependabot_updates().items():
+        groups = entry.get("groups", {})
+        assert list(groups) == [f"{ecosystem}-minor-patch"]
+        group = groups[f"{ecosystem}-minor-patch"]
+        assert group["patterns"] == ["*"]
+        assert sorted(group["update-types"]) == ["minor", "patch"]
+
+
+def test_lint_job_runs_the_repository_linters():
+    workflow = _read(LINT_WORKFLOW)
+    assert re.search(r"(?m)^  lint:$", workflow)
+    assert re.search(r"(?m)^  pull_request:", workflow)
+    assert not re.search(r"(?m)^\s+paths(-ignore)?:", workflow)
+    for command in ("black --check .", "isort --check-only .", "flake8 .", "shellcheck"):
+        assert command in workflow, f"the lint job does not run {command}"
+
+
+def test_lint_workflow_actions_are_pinned_to_a_commit():
+    uses = re.findall(r"uses: (\S+)(.*)", _read(LINT_WORKFLOW))
+    assert uses
+    for action, comment in uses:
+        assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", action), action
+        assert re.fullmatch(r" # v\d+(\.\d+)*", comment), f"{action} has no version comment"

@@ -21,12 +21,12 @@ edit in parallel race each other.
 ## Scope
 
 ```
-BASE="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)"
+BASE="$(.claude/scripts/base-ref)"
 git diff "$(git merge-base HEAD "$BASE")"...HEAD
 ```
 
-`$BASE` is the default branch as the remote names it, so the diff holds this
-branch's commits only.
+`.claude/scripts/base-ref` prints the branch's base (a parent branch for a stacked
+branch, else the default branch), so the diff holds this branch's commits only.
 
 Plus uncommitted changes from `git status --porcelain`. **Read the surrounding
 files.** A diff hides its callers and its contracts, and most real defects live

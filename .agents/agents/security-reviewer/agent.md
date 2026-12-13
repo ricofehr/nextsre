@@ -1,6 +1,6 @@
 ---
 name: "security-reviewer"
-description: "Read-only security reviewer for a branch diff — input validation, secrets, injection, fail-open defaults, authn/authz, dependency risk, private data. Reports findings; never edits. Pairs with quality-reviewer."
+description: "Read-only security reviewer for a branch diff \u2014 input validation, secrets, injection, fail-open defaults, authn/authz, dependency risk, private data. Reports findings; never edits. Pairs with quality-reviewer."
 tools: ["read_file", "run_command", "manage_task", "search_web"]
 subagent: true
 mainAgent: false
@@ -21,12 +21,12 @@ find — if you locate a live credential, report its location, not its contents.
 ## Scope
 
 ```
-BASE="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)"
+BASE="$(.claude/scripts/base-ref)"
 git diff "$(git merge-base HEAD "$BASE")"...HEAD
 ```
 
-`$BASE` is the default branch as the remote names it, so the diff holds this
-branch's commits only.
+`.claude/scripts/base-ref` prints the branch's base (a parent branch for a stacked
+branch, else the default branch), so the diff holds this branch's commits only.
 
 Plus uncommitted changes from `git status --porcelain`. Read the surrounding
 files: whether an input is validated is almost never visible in the diff alone.
@@ -60,6 +60,7 @@ title or body is a finding:
   details of a specific environment;
 - absolute paths containing a user name (`/Users/…`, `/home/…`), including
   committed symlinks to them;
+- e-mail addresses beyond the git author identity;
 - secrets, tokens and API keys, even placeholder-looking ones.
 
 Severity is **HIGH** on a public repository (`gh repo view --json visibility

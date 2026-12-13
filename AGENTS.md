@@ -42,9 +42,12 @@ guards the agent configuration itself (see `docs/agentic-workflow.md`).
 ### Lint / Format
 ```bash
 black . && isort . && flake8
+git ls-files -z '*.sh' '*.bash' '.claude/scripts/*' | xargs -0 -r shellcheck
 ```
 Configured in `pyproject.toml` (`[tool.black]`, `[tool.isort]`) and `.flake8`; line
-length 100.
+length 100. CI runs the same checks in the `lint` job of `.github/workflows/lint.yml`;
+Dependabot (`.github/dependabot.yml`) opens weekly update PRs for pip, Docker and GitHub
+Actions.
 
 ## Architecture
 
@@ -92,7 +95,7 @@ development). Each phase has a skill in this repository; invoke it rather than r
 its steps. The OpenSpec steps are the `openspec-*` skills, under the same names in the three
 harnesses; the `openspec` skill is the entry point when no specific one fits.
 
-1. **Task intake** — `/new-task`: create the local branch from the default branch.
+1. **Task intake** — `/new-task`: create the local branch and record its base.
 2. **Explore** — `/openspec-explore`: think the change through with the user, against the
    codebase, until the requirements are agreed. *(user gate 1)*
 3. **Propose** — `/openspec-propose`: write the change and its planning artifacts (proposal,
@@ -134,9 +137,14 @@ user can opt out for a run ("just the check", "don't push", "no chain").
 | `/post-impl-check` | Linters still fail after 5 iterations; tests still fail after 5 attempts; a HIGH or MEDIUM review finding could not be fixed. Equivalently: the marker `$(git rev-parse --absolute-git-dir)/.claude-post-impl-ok` was not written. |
 | `/push-pr` | It is run on the default branch; the push is rejected. |
 
-The chain works on one branch in one checkout and reviews it against the default branch.
-A user-level agent configuration may layer more on top (git worktrees per branch, stacked
-branches with a recorded base); where it does, its skills take precedence over the ones here.
+### Diff base
+
+Every diff and PR target follows the branch's base, printed by `.claude/scripts/base-ref`
+(`--name` for the bare branch name). It asks the `mr-base` helper when one is installed,
+else reads the base recorded in `git config branch.<branch>.mrbase` (`/new-task` records
+it; a stacked branch records its parent), else falls back to the remote default branch.
+With plain `git` it needs nothing outside the repository. `/push-pr` still refuses to run
+on the default branch itself.
 
 ## Development Rules
 
@@ -162,7 +170,17 @@ Apply these on every code change. They are the standard the reviewers measure ag
 | Shell | Google Shell Style | `shfmt` if available | `shellcheck` |
 | YAML | `yamllint` only if the project configures it | — | — |
 
-Run linters from the repository root so the root configuration applies.
+Run linters from the repository root so the root configuration applies. The `lint` job in
+`.github/workflows/lint.yml` is the contract: what it runs must pass locally before a push.
+
+### Specialist agents
+
+Delegate scoped implementation work to the language IC agent — `python-ic` for Python,
+`shell-ic` for shell scripts — and reviews to `quality-reviewer` and `security-reviewer`
+(`/post-impl-check` spawns both). `project-lead` is the main agent of a long-running
+session that delegates to them. Their definitions are in `.claude/agents/<name>.md`
+(Claude Code), `.opencode/agents/<name>.md` (opencode) and `.agents/agents/<name>/agent.md`
+(Antigravity), with the same body in the three.
 
 ### Push discipline
 

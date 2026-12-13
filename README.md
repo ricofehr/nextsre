@@ -144,6 +144,10 @@ subagents for Claude Code, opencode and Antigravity — so the development chain
 clone alone. See **[docs/agentic-workflow.md](docs/agentic-workflow.md)** for the layout and
 the tools to install.
 
+CI runs `black`, `isort`, `flake8` and `shellcheck` in the `lint` job
+(`.github/workflows/lint.yml`) on every pull request, and Dependabot opens weekly update PRs
+for pip, Docker and GitHub Actions, with minor and patch updates grouped per ecosystem.
+
 ## Run without Docker
 
 In eight terminals (or use `&`), with the venv active and `.env` exported. Every
