@@ -1,6 +1,6 @@
 # Single image shared by every service (6 MCP servers, 2 agents, the gateway);
 # the compose file picks the command.
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
