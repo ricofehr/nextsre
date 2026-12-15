@@ -13,17 +13,20 @@ requires-python = ">=3.12"
 #
 # mcp 2.x renames FastMCP to MCPServer and moves network binding parameters
 # to run(). Pinned to 2.3.0 (latest 2.x release).
+#
+# google-adk caps OpenTelemetry (<=1.45.2 as of google-adk 2.16.0): bump the
+# OpenTelemetry pins only once google-adk allows the new version.
 dependencies = [
-    "a2a-sdk[http-server]==1.3.0",
+    "a2a-sdk[http-server]==1.4.1",
     "mcp==2.3.0",
-    "google-adk[a2a,mcp,openai]==2.14.0",
+    "google-adk[a2a,mcp,openai]==2.16.0",
     "opentelemetry-api==1.45.2",
     "opentelemetry-sdk==1.45.2",
     "opentelemetry-exporter-otlp-proto-grpc==1.45.2",
     "opentelemetry-exporter-otlp-proto-http==1.45.2",
-    "uvicorn[standard]==0.54.0",
+    "uvicorn[standard]==0.56.0",
     "starlette==1.10.0",
-    "httpx==0.28.1",
+    "httpx==0.29.0",
 ]
 
 [project.optional-dependencies]
