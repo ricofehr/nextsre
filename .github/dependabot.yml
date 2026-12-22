@@ -19,6 +19,11 @@ updates:
       pip-minor-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+    # google-adk 2.17 requires opentelemetry-api <= 1.45.2: a newer OpenTelemetry
+    # makes the install unresolvable. Drop this once google-adk lifts its cap.
+    ignore:
+      - dependency-name: "opentelemetry-*"
+        versions: [">= 1.46"]
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
