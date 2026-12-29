@@ -263,11 +263,21 @@ account, NetworkPolicies, enabling writes, and a smoke test.
 ### Container image
 
 CI (`.github/workflows/image.yml`) builds the image on every pull request and
-publishes it to `ghcr.io/ricofehr/nextsre` from `main` and from `v*` tags, tagged
-with the full commit SHA (pin deployments to it), plus `main` or the version. One
+publishes it to `ghcr.io/ricofehr/nextsre` from `main`, tagged with the full commit
+SHA (pin deployments to it) and `main`. A release's image is the one tagged with
+the SHA of the release's commit. One
 image runs every component, including the `real` extra and a pinned,
 checksum-verified `kubectl` (`KUBECTL_VERSION` build arg; keep it within one minor
 of the cluster).
+
+## Releases
+
+Every merged `feat` (minor), `fix` (patch) or `<type>!` PR is tagged and released by
+`.github/workflows/release.yml`, with the bullets the PR adds to `CHANGELOG/unreleased.md` as its
+release notes; the notes then move to `CHANGELOG/CHANGELOG-X.Y.md`. The PR title's conventional
+type picks the bump, and any other type (`chore`, `ci`, `docs`, …) releases nothing. The history
+is backfilled from `v0.1.0`. The project is pre-1.0: the major version stays 0, so avoid `!`
+titles until it is declared stable.
 
 ## Notes / gotchas
 

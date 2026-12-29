@@ -50,6 +50,15 @@ If any of the above touch behavior documented in `README.md`, `docs/`, `AGENTS.m
 
 Before anything leaves the machine, grep that diff, the OpenSpec change folder (`openspec/changes/<change>/`) and the commit messages for private data as the "No private data in the repository" rule in `AGENTS.md` defines it: home-directory paths (`/Users/`, `/home/`), RFC 1918 addresses, machine names, key prefixes (`sk-`, `ghp_`, `github_pat_`, `glpat-`). Any hit → stop and report the file and line, never the value.
 
+## Step 2b — Release notes
+
+When the repository has `.github/workflows/release.yml`, choose the PR title's conventional type
+for the release it cuts: `feat` → minor, `fix` → patch, `<type>!` → major, anything else → none
+(a fix that only touches CI is `ci:`). While the major version is 0, never use a `!` title. A
+`feat`, `fix` or breaking PR adds one-line bullets under `### Improvement` or `### Bug Fix` in
+`CHANGELOG/unreleased.md`, in the same commit. Never write a version number, never tag or release
+by hand.
+
 ## Step 3 — Commit / amend
 
 Read the last 10 commits (`git log -10 --pretty=format:'%s%n%b%n---'`) to mimic the project's commit message style (conventional commits).
@@ -94,17 +103,18 @@ git push --force-with-lease --force-if-includes -u origin <current-branch>
 
 2. Find the PR: `gh pr view --json number --jq '.number'`.
    - **A PR exists** → `gh pr edit <number> --body-file <file>`.
-   - **No PR yet** → create it as a draft against the branch's base, with the commit subject as title:
+   - **No PR yet** → create it as a draft against the branch's base, with the commit subject as title (its type chosen in Step 2b):
 
      ```
      gh pr create --draft --base "$(.claude/scripts/base-ref --name)" --head <branch> --title "<commit subject>" --body-file <file>
      ```
 
+   Keep the title's type in step with Step 2b on later pushes (`gh pr edit <number> --title`).
    Check the title and the description against the "No private data in the repository" rule in `AGENTS.md` first.
 
 ## Step 6 — Surface the PR URL
 
-Print the PR URL and the final commit subject as the last line of the response.
+Say which release the merge cuts (minor, patch, major or none): the `release` workflow tags and publishes it by itself. Print the PR URL and the final commit subject as the last line of the response.
 
 ## Step 7 — Point to the post-merge archive
 
