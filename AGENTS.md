@@ -112,6 +112,12 @@ harnesses; the `openspec` skill is the entry point when no specific one fits.
 8. **Archive** — after the PR merges, `.github/workflows/openspec-archive.yml` archives every
    complete change onto one rolling `chore/openspec-archive` PR and merges it. Never archive
    in a feature branch.
+9. **Release** — automatic: when a `feat`, `fix` or `<type>!` PR merges,
+   `.github/workflows/release.yml` tags the merge commit `vX.Y.Z`, publishes its GitHub release from
+   the notes the PR added to `CHANGELOG/unreleased.md`, and merges a `chore(release)` PR that moves
+   them into `CHANGELOG/CHANGELOG-X.Y.md`. After each merge, check that the tag, the release and the
+   notes PR came out (`gh run list --workflow release`, `gh release view`); report a red run, and
+   never tag or release by hand on top of it.
 
 ### Auto-run chain
 
@@ -190,6 +196,13 @@ session that delegates to them. Their definitions are in `.claude/agents/<name>.
   resource, refresh the README / docs in the same commit.
 - Force-push only with `--force-with-lease --force-if-includes`. Never push to the default branch.
 - Add no labels to a PR unless the user asks.
+- The PR title's conventional type sets the release: `feat` → minor, `fix` → patch, `<type>!` →
+  major (breaking), anything else → none. Choose it deliberately. While the major version is 0,
+  never use a `!` title.
+- A `feat`, `fix` or breaking PR adds its release notes as one-line bullets under `### Improvement`
+  or `### Bug Fix` in `CHANGELOG/unreleased.md`. Never write a version number.
+- `.github/workflows/release*.yml` and `.github/scripts/release*.sh` are verbatim copies of a shared
+  source: don't edit them here.
 
 ### No private data in the repository
 

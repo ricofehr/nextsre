@@ -17,6 +17,7 @@ the push — is described in [`AGENTS.md`](../AGENTS.md), "Development Workflow"
 | Permissions and hook | `.claude/settings.json`, `.claude/hooks/` | Claude Code only |
 | Diff base | `.claude/scripts/base-ref` | every chain skill and both reviewers, in every harness |
 | Archive after merge | `.github/workflows/openspec-archive.yml` | GitHub Actions |
+| Release after merge | `.github/workflows/release.yml`, `.github/workflows/release-notes.yml` (PR check) | GitHub Actions |
 | Lint check | `.github/workflows/lint.yml` (job `lint`) | GitHub Actions, on every pull request |
 | Dependency updates | `.github/dependabot.yml` (pip, Docker, GitHub Actions) | Dependabot, weekly |
 
@@ -45,7 +46,8 @@ The repository cannot carry these; install them on the machine:
 
 The `openspec-archive` workflow also needs the `OPENSPEC_ARCHIVE_TOKEN` repository secret: a
 fine-grained token with *Contents* and *Pull requests* read/write on this repository, stored by
-the maintainer with `gh secret set OPENSPEC_ARCHIVE_TOKEN` (it prompts for the value).
+the maintainer with `gh secret set OPENSPEC_ARCHIVE_TOKEN` (it prompts for the value). The
+`release` workflow uses the same secret to merge its `chore(release)` notes PR.
 
 ## Changing the configuration
 
